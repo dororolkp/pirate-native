@@ -6,12 +6,14 @@ import {
   adaptTask,
   backendRobotSchema,
   backendTaskSchema,
+  backendWorldSchema,
 } from "./backend-contract";
 import {
   activeMission,
   dispatchError,
   FleetSnapshot,
   StationId,
+  WorldState,
 } from "./fleet-domain";
 import {
   addEvent,
@@ -89,6 +91,18 @@ export type DemoCommand =
   | "timeout"
   | "stop"
   | "reset";
+export interface LiveDriveCommand {
+  linear_x: number;
+  angular_z: number;
+  lease_ms?: number;
+  sequence?: number;
+}
+export interface StationCoordinates {
+  x: number;
+  y: number;
+  theta?: number;
+  label?: string;
+}
 type Listener = (snapshot: FleetSnapshot, error?: string) => void;
 export interface FleetService {
   subscribe(listener: Listener): () => void;
@@ -96,6 +110,10 @@ export interface FleetService {
   cancel(taskId: string): Promise<void>;
   demo(command: DemoCommand): Promise<void>;
   refresh(): Promise<void>;
+  drive?(command: LiveDriveCommand): Promise<void>;
+  stopRobot?(): Promise<void>;
+  updateStation?(stationId: StationId, coords: StationCoordinates): Promise<void>;
+  resetStations?(): Promise<void>;
   setActive?(active: boolean): void;
   canSwitch?(): boolean;
 }
@@ -224,6 +242,9 @@ export function emptyLiveSnapshot(): FleetSnapshot {
 }
 export class ApiFleetService implements FleetService {
   private snapshot?: FleetSnapshot;
+  private world?: WorldState;
+  private worldSupported?: boolean;
+  private eventSource?: EventSource;
   private listener?: Listener;
   private stopped = false;
   private refreshing?: Promise<void>;
@@ -231,6 +252,7 @@ export class ApiFleetService implements FleetService {
   private ambiguous = false;
   private mutating = false;
   private client: JsonApiClient;
+  private baseUrl: string;
   private timer?: ReturnType<typeof setInterval>;
   private active = true;
   private failures = 0;
@@ -238,6 +260,7 @@ export class ApiFleetService implements FleetService {
   private historyAt = 0;
   private revision = 0;
   constructor(baseUrl: string) {
+    this.baseUrl = baseUrl.replace(/\/+$/, "");
     this.client = new JsonApiClient(baseUrl);
   }
   private async request(
@@ -246,6 +269,86 @@ export class ApiFleetService implements FleetService {
     allowEmpty = false,
   ) {
     return this.client.request(`/api/v1${path}`, options, allowEmpty);
+  }
+  private startEventStream() {
+    this.stopEventStream();
+    if (
+      !this.active ||
+      this.stopped ||
+      typeof EventSource === "undefined"
+    )
+      return;
+    try {
+      const source = new EventSource(`${this.baseUrl}/api/v1/events`);
+      source.addEventListener("robot", (event) => {
+        if (this.stopped || !this.snapshot) return;
+        try {
+          const envelope = JSON.parse((event as MessageEvent).data);
+          const parsed = backendRobotSchema.safeParse(envelope?.data);
+          if (!parsed.success || parsed.data.robot_id !== ROBOT_ID) return;
+          this.snapshot = {
+            ...this.snapshot,
+            robot: adaptRobot(parsed.data),
+          };
+          this.connectionIssue = undefined;
+          this.publish();
+        } catch {
+          // Ignore malformed SSE frames; polling remains authoritative fallback.
+        }
+      });
+      source.addEventListener("world", (event) => {
+        if (this.stopped) return;
+        try {
+          const envelope = JSON.parse((event as MessageEvent).data);
+          const parsed = backendWorldSchema.safeParse(envelope?.data);
+          if (!parsed.success) return;
+          this.world = parsed.data;
+          this.worldSupported = true;
+          if (this.snapshot) {
+            const telemetry = parsed.data.telemetry[ROBOT_ID];
+            this.snapshot = {
+              ...this.snapshot,
+              manual: telemetry?.control_mode === "manual",
+              world: parsed.data,
+            };
+            this.publish();
+          }
+        } catch {
+          // Ignore malformed SSE frames.
+        }
+      });
+      source.addEventListener("task", (event) => {
+        if (this.stopped || !this.snapshot) return;
+        try {
+          const envelope = JSON.parse((event as MessageEvent).data);
+          const parsed = backendTaskSchema.safeParse(envelope?.data);
+          if (!parsed.success || parsed.data.robot_id !== ROBOT_ID) return;
+          const existing = this.snapshot.missions.find(
+            (m) => m.task_id === parsed.data.task_id,
+          );
+          const adapted = adaptTask(parsed.data, existing?.origin);
+          this.snapshot = {
+            ...this.snapshot,
+            missions: [
+              adapted,
+              ...this.snapshot.missions.filter(
+                (m) => m.task_id !== adapted.task_id,
+              ),
+            ].slice(0, 200),
+          };
+          this.publish();
+        } catch {
+          // Ignore malformed SSE frames.
+        }
+      });
+      this.eventSource = source;
+    } catch {
+      // EventSource unavailable or blocked; polling handles updates.
+    }
+  }
+  private stopEventStream() {
+    this.eventSource?.close();
+    this.eventSource = undefined;
   }
   private startPolling() {
     clearInterval(this.timer);
@@ -257,6 +360,8 @@ export class ApiFleetService implements FleetService {
   setActive(active: boolean) {
     this.active = active;
     this.startPolling();
+    if (active) this.startEventStream();
+    else this.stopEventStream();
   }
   canSwitch() {
     return (
@@ -281,11 +386,13 @@ export class ApiFleetService implements FleetService {
     this.stopped = false;
     this.listener = listener;
     void this.refresh();
-    // Polling is supported on native and web without relying on browser EventSource.
+    // Polling works everywhere (native + web); SSE accelerates live simulator telemetry on web.
     this.startPolling();
+    this.startEventStream();
     return () => {
       this.stopped = true;
       clearInterval(this.timer);
+      this.stopEventStream();
       this.client.abortAll();
       this.listener = undefined;
     };
@@ -341,13 +448,39 @@ export class ApiFleetService implements FleetService {
       if (history?.some((item) => item.robot_id !== ROBOT_ID))
         throw new Error("API returned history for a different robot.");
       if (this.stopped || revision !== this.revision) return;
+      // Fetch live simulator world state (obstacles, bounds, vehicle specs, telemetry, trail).
+      // Gracefully skipped when talking to a legacy backend that does not publish /api/v1/world.
+      if (this.worldSupported !== false) {
+        try {
+          const rawWorld = await this.request("/world");
+          const parsedWorld = backendWorldSchema.safeParse(rawWorld);
+          if (parsedWorld.success) {
+            this.world = parsedWorld.data;
+            this.worldSupported = true;
+          } else {
+            this.worldSupported = false;
+          }
+        } catch (worldErr) {
+          if (
+            worldErr instanceof ApiRequestError &&
+            worldErr.kind === "http" &&
+            worldErr.status === 404
+          ) {
+            this.worldSupported = false;
+          }
+        }
+      }
+      if (this.stopped || revision !== this.revision) return;
+      const telemetry = this.world?.telemetry[ROBOT_ID];
       // Read the latest local list after fetching to preserve concurrently accepted task IDs.
       const snapshot: FleetSnapshot = {
         robot,
         missions: this.snapshot?.missions ?? [],
         events: this.snapshot?.events ?? [],
-        manual: robot.status === "manual",
+        manual:
+          robot.status === "manual" || telemetry?.control_mode === "manual",
         scenario: "normal",
+        world: this.world,
       };
       if (history) {
         // Preserve a concurrently accepted POST, which may not be in the older history read.
@@ -513,6 +646,59 @@ export class ApiFleetService implements FleetService {
     } finally {
       this.mutating = false;
     }
+  }
+  async drive(command: LiveDriveCommand) {
+    if (!this.snapshot) throw new Error("Wait for a backend connection.");
+    await this.request(`/robots/${encodeURIComponent(ROBOT_ID)}/drive`, {
+      method: "POST",
+      body: JSON.stringify({
+        linear_x: command.linear_x,
+        angular_z: command.angular_z,
+        lease_ms: command.lease_ms ?? 300,
+        sequence: command.sequence,
+      }),
+    });
+  }
+  async stopRobot() {
+    if (!this.snapshot) return;
+    const raw = await this.request(
+      `/robots/${encodeURIComponent(ROBOT_ID)}/stop`,
+      {
+        method: "POST",
+      },
+    );
+    const parsed = backendRobotSchema.safeParse(raw);
+    if (parsed.success && !this.stopped) {
+      this.revision += 1;
+      this.snapshot = {
+        ...this.snapshot,
+        robot: adaptRobot(parsed.data),
+        manual: false,
+      };
+      this.publish();
+    }
+    this.historyAt = 0;
+    await this.refresh();
+  }
+  async updateStation(stationId: StationId, coords: StationCoordinates) {
+    if (!this.snapshot) throw new Error("Wait for a backend connection.");
+    await this.request(`/stations/${encodeURIComponent(stationId)}`, {
+      method: "PUT",
+      body: JSON.stringify({
+        x: coords.x,
+        y: coords.y,
+        theta: coords.theta ?? 0,
+        label: coords.label,
+      }),
+    });
+    this.worldSupported = true;
+    await this.refresh();
+  }
+  async resetStations() {
+    if (!this.snapshot) throw new Error("Wait for a backend connection.");
+    await this.request("/stations/reset", { method: "POST" });
+    this.worldSupported = true;
+    await this.refresh();
   }
   async demo() {
     throw new Error("Simulation controls are unavailable in live API mode.");

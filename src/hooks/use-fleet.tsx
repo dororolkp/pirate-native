@@ -13,6 +13,8 @@ import {
   DemoCommand,
   DemoFleetService,
   FleetService,
+  LiveDriveCommand,
+  StationCoordinates,
 } from "../lib/fleet-service";
 import { activeMission, FleetSnapshot, StationId } from "../lib/fleet-domain";
 import { activityStore, ActivityCode } from "../lib/activity-store";
@@ -216,6 +218,82 @@ function useFleetController() {
         "Telemetry refresh requested.",
         "telemetry_refresh",
       ),
+    drive: async (command: LiveDriveCommand) => {
+      if (!service.current?.drive || switching.current) return false;
+      try {
+        await service.current.drive(command);
+        return true;
+      } catch (issue) {
+        if (mounted.current)
+          setError(
+            issue instanceof Error
+              ? issue.message
+              : "Drive command failed. Check robot status.",
+          );
+        return false;
+      }
+    },
+    stopRobot: async () => {
+      if (!service.current?.stopRobot || switching.current) return false;
+      try {
+        await service.current.stopRobot();
+        if (mounted.current) setNotice("Stop command sent to robot.");
+        return true;
+      } catch (issue) {
+        if (mounted.current)
+          setError(
+            issue instanceof Error
+              ? issue.message
+              : "Stop command failed. Check robot status.",
+          );
+        return false;
+      }
+    },
+    updateStation: async (stationId: StationId, coords: StationCoordinates) => {
+      if (!service.current?.updateStation || switching.current) return false;
+      setPending(true);
+      setError(null);
+      try {
+        await service.current.updateStation(stationId, coords);
+        if (mounted.current) {
+          const label = stationId === "station_a" ? "Station A" : "Station B";
+          setNotice(
+            `${label} updated to (${coords.x.toFixed(2)}, ${coords.y.toFixed(2)} m).`,
+          );
+        }
+        return true;
+      } catch (issue) {
+        if (mounted.current)
+          setError(
+            issue instanceof Error
+              ? issue.message
+              : "Could not update station coordinates.",
+          );
+        return false;
+      } finally {
+        if (mounted.current) setPending(false);
+      }
+    },
+    resetStations: async () => {
+      if (!service.current?.resetStations || switching.current) return false;
+      setPending(true);
+      setError(null);
+      try {
+        await service.current.resetStations();
+        if (mounted.current) setNotice("Stations reset to default coordinates.");
+        return true;
+      } catch (issue) {
+        if (mounted.current)
+          setError(
+            issue instanceof Error
+              ? issue.message
+              : "Could not reset stations.",
+          );
+        return false;
+      } finally {
+        if (mounted.current) setPending(false);
+      }
+    },
   };
 }
 export type FleetController = ReturnType<typeof useFleetController>;

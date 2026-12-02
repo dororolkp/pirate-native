@@ -79,17 +79,46 @@ export function BackendConnection({ fleet }: { fleet: FleetController }) {
             the phone; use your server&apos;s LAN address.
           </Text>
           <Text style={s.caption}>
-            Robot and active task reads poll every 500ms; recent history
-            refreshes every 5 seconds. Failed reads back off to 30 seconds
-            (Retry-After up to 60). Commands are never retried automatically.
-            Busy, offline or stale telemetry blocks dispatch.
+            Live telemetry streams via Server-Sent Events (/api/v1/events) with
+            500ms polling fallback; recent history refreshes every 5 seconds.
+            Failed reads back off to 30 seconds (Retry-After up to 60).
           </Text>
-          <Text style={[s.caption, { color: colors.orange }]}>
-            No /api/scenario endpoint is published yet. The live map uses
-            David&apos;s default station configuration in metres. If
-            BACKEND_STATIONS changes, synchronize src/lib/backend-contract.ts
-            before driving.
-          </Text>
+          {fleet.snapshot?.world ? (
+            <View
+              style={{
+                backgroundColor: "#f0fdf4",
+                padding: 12,
+                borderRadius: 10,
+                borderWidth: 1,
+                borderColor: "#bbf7d0",
+                gap: 4,
+              }}
+            >
+              <Text style={[s.label, { color: colors.green }]}>
+                LIVE SIMULATOR WORLD SYNCED (/api/v1/world)
+              </Text>
+              <Text style={s.caption}>
+                Adapter: {fleet.snapshot.world.adapter} · World:{" "}
+                {fleet.snapshot.world.world} · Model:{" "}
+                {fleet.snapshot.world.vehicle.model} ·{" "}
+                {fleet.snapshot.world.obstacles.length} obstacles
+              </Text>
+              <Text style={s.caption}>
+                Stations:{" "}
+                {Object.values(fleet.snapshot.world.stations)
+                  .map(
+                    (st) => `${st.label} (${st.x.toFixed(1)}, ${st.y.toFixed(1)} m)`,
+                  )
+                  .join(" · ")}
+              </Text>
+            </View>
+          ) : (
+            <Text style={[s.caption, { color: colors.orange }]}>
+              Connect to the backend (e.g. http://localhost:8000) to load live
+              simulator stations, obstacle geometry, and telemetry from
+              /api/v1/world.
+            </Text>
+          )}
         </View>
       </Panel>
     </GuideTarget>

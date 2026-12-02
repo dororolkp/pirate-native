@@ -49,12 +49,95 @@ export interface FleetEvent {
   level: "info" | "success" | "warning" | "error";
   message: string;
 }
+export interface WorldBounds {
+  min_x: number;
+  max_x: number;
+  min_y: number;
+  max_y: number;
+}
+export interface WorldStation {
+  id: string;
+  label: string;
+  x: number;
+  y: number;
+  theta: number;
+}
+export interface VehicleSpec {
+  robot_id: string;
+  model: string;
+  length_m: number;
+  width_m: number;
+  body_offset_x_m: number;
+  wheelbase_m: number;
+  wheel_separation_m: number;
+  max_steering_rad: number;
+  max_speed_mps: number;
+  min_speed_mps: number;
+  goal_tolerance_m: number;
+  command_topic: string;
+  pose_topic: string;
+}
+export interface WorldObstacle {
+  id: string;
+  name: string;
+  shape: "box" | "cylinder" | "sphere" | "capsule" | "ellipsoid" | "cone";
+  pose: { x: number; y: number; z: number; yaw: number };
+  dimensions: Record<string, number>;
+  color: string;
+  static: boolean;
+  live: boolean;
+}
+export interface TrailPoint {
+  x: number;
+  y: number;
+  theta: number;
+}
+export interface InitialPose {
+  x: number;
+  y: number;
+  theta: number;
+  source: "simulator_live" | "simulator_sdf" | "config";
+}
+export interface RobotTelemetry {
+  robot_id: string;
+  connected: boolean;
+  sim_pose_live: boolean;
+  cmd_subscribed: boolean;
+  pose_age_s: number | null;
+  control_mode: "idle" | "autonomous" | "manual";
+  linear_x: number;
+  angular_z: number;
+  speed_mps: number;
+  steering_rad: number;
+  reverse: boolean;
+  maneuvering: boolean;
+  goal_station: string | null;
+  goal_distance_m: number | null;
+  manual_lease_expires_at: string | null;
+  initial_pose?: InitialPose;
+  trail: TrailPoint[];
+}
+export interface WorldState {
+  adapter: "mock" | "gazebo";
+  world: string;
+  frame: "world";
+  units: "meters";
+  bounds: WorldBounds;
+  ground_plane?: WorldBounds;
+  stations: Record<string, WorldStation>;
+  initial_pose?: InitialPose;
+  vehicle: VehicleSpec;
+  obstacles: WorldObstacle[];
+  telemetry: Record<string, RobotTelemetry>;
+  updated_at: string;
+}
 export interface FleetSnapshot {
   robot: Robot;
   missions: Mission[];
   events: FleetEvent[];
   manual: boolean;
   scenario: Scenario;
+  world?: WorldState;
 }
 export const activeMission = (snapshot: FleetSnapshot) =>
   snapshot.missions.find(

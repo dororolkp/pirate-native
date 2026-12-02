@@ -26,6 +26,8 @@ export function RobotCommandCenter({
   const robot = snapshot.robot;
   const task = activeMission(snapshot);
   const latest = snapshot.missions[0];
+  const worldState = fleet.isLive ? snapshot.world : undefined;
+  const telemetry = worldState?.telemetry[robot.robot_id];
   const online =
     robot.connected && !isStale(robot, fleet.now) && !fleet.connectionError;
   const blocked = fleet.pending
@@ -34,10 +36,19 @@ export function RobotCommandCenter({
       ? "Backend telemetry is unavailable. Check Settings and refresh."
       : dispatchError(snapshot, "station_b", fleet.now);
   const dispatchLocked = Boolean(blocked);
+  const stationA = worldState?.stations.station_a;
+  const stationB = worldState?.stations.station_b;
+  const stationALabel = stationA?.label ?? "Station A";
+  const stationBLabel = stationB?.label ?? "Station B";
+  const initialPose = telemetry?.initial_pose ?? worldState?.initial_pose;
   return (
     <Panel
       title="Robot command center"
-      subtitle="Your fleet, ready to move."
+      subtitle={
+        worldState
+          ? `${worldState.vehicle.model} · ${worldState.adapter} adapter (${worldState.world})`
+          : "Your fleet, ready to move."
+      }
       action={<Badge label="1 robot" />}
     >
       <View style={s.body}>
@@ -56,7 +67,11 @@ export function RobotCommandCenter({
           </View>
           <View style={{ flex: 1 }}>
             <Text style={[s.panelTitle, { fontSize: 19 }]}>{robot.name}</Text>
-            <Text style={s.caption}>AMR / {robot.robot_id}</Text>
+            <Text style={s.caption}>
+              {worldState
+                ? `${worldState.vehicle.model} / ${robot.robot_id}`
+                : `AMR / ${robot.robot_id}`}
+            </Text>
           </View>
           <Badge
             label={online ? robot.status : "offline"}
@@ -84,12 +99,55 @@ export function RobotCommandCenter({
             <Battery size={18} color={colors.green} />
             <Text style={s.text}>
               {robot.battery === null
-                ? "Battery not reported"
+                ? worldState
+                  ? `${(telemetry?.linear_x ?? 0).toFixed(2)} m/s`
+                  : "Battery not reported"
                 : `${robot.battery}%`}
             </Text>
           </View>
         </View>
+        {fleet.isLive && robot.worldPose && (
+          <View
+            style={{
+              backgroundColor: "#f8fafc",
+              padding: 10,
+              borderRadius: 8,
+              borderWidth: 1,
+              borderColor: "#e2e8f0",
+              gap: 3,
+            }}
+          >
+            <Text style={[s.label, { fontSize: 9 }]}>LIVE WORLD POSE</Text>
+            <Text style={[s.text, { fontSize: 12.5, fontWeight: "600" }]}>
+              x: {robot.worldPose.x.toFixed(2)} m · y:{" "}
+              {robot.worldPose.y.toFixed(2)} m · θ:{" "}
+              {((robot.worldPose.theta * 180) / Math.PI).toFixed(0)}°
+            </Text>
+            {telemetry && (
+              <Text style={s.caption}>
+                Mode: {telemetry.control_mode} · Steer:{" "}
+                {((telemetry.steering_rad * 180) / Math.PI).toFixed(1)}° ·{" "}
+                {telemetry.sim_pose_live && telemetry.cmd_subscribed
+                  ? "Gazebo transport linked"
+                  : "Waiting for Gazebo transport"}
+              </Text>
+            )}
+            {initialPose && (
+              <Text style={s.caption}>
+                Initial (sim): ({initialPose.x.toFixed(2)},{" "}
+                {initialPose.y.toFixed(2)} m) · θ{" "}
+                {((initialPose.theta * 180) / Math.PI).toFixed(0)}°
+              </Text>
+            )}
+          </View>
+        )}
         <Text style={s.label}>QUICK DISPATCH</Text>
+        {fleet.isLive && stationA && stationB && (
+          <Text style={s.caption}>
+            A: ({stationA.x.toFixed(1)}, {stationA.y.toFixed(1)} m) · B: (
+            {stationB.x.toFixed(1)}, {stationB.y.toFixed(1)} m)
+          </Text>
+        )}
         {blocked && (
           <Text
             accessibilityLiveRegion="polite"
@@ -99,14 +157,14 @@ export function RobotCommandCenter({
           </Text>
         )}
         <Button
-          label="Send to Station B"
+          label={`Send to ${stationBLabel}`}
           primary
           icon={Navigation}
           disabled={dispatchLocked}
           onPress={() => void fleet.dispatch("station_b")}
         />
         <Button
-          label="Send to Station A"
+          label={`Send to ${stationALabel}`}
           icon={Navigation}
           disabled={dispatchLocked}
           onPress={() => void fleet.dispatch("station_a")}
@@ -152,10 +210,13 @@ export function RobotCommandCenter({
           </Text>
         )}
         {fleet.isLive ? (
-          <Text style={s.caption}>
-            Live cancellation requires backend acknowledgment. Live manual
-            control is unavailable without a deadman API.
-          </Text>
+          <Button
+            label="Stop robot now"
+            danger
+            icon={Square}
+            disabled={fleet.pending || !online}
+            onPress={() => void fleet.stopRobot()}
+          />
         ) : (
           <Button
             label="Stop simulation"

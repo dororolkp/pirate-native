@@ -196,13 +196,17 @@ export function FleetScreen({ tab }: { tab: Tab }) {
               snapshot={snapshot}
               now={fleet.now}
               live={fleet.isLive}
+              onUpdateStation={fleet.isLive ? fleet.updateStation : undefined}
+              onResetStations={fleet.isLive ? fleet.resetStations : undefined}
+              stationBusy={fleet.pending}
             />
           </GuideTarget>,
           <GuideTarget id="command-center">
             <RobotCommandCenter fleet={fleet} expanded={tab === "Robots"} />
           </GuideTarget>,
         )}
-      {tab === "Overview" && <SimulationHero live={fleet.isLive} />}
+      {tab === "Overview" && fleet.isLive && <GazeboDrivingLab />}
+      {tab === "Overview" && !fleet.isLive && <SimulationHero live={false} />}
       {tab === "Logbook" && (
         <GuideTarget id="logbook">
           <Logbook />
@@ -380,24 +384,25 @@ export function FleetScreen({ tab }: { tab: Tab }) {
           </GuideTarget>
           <Panel
             title="Gazebo cooperation"
-            subtitle="A/B missions use David's API; manual driving stays a preview."
+            subtitle="Live world telemetry, A/B navigation, and deadman-leased manual driving."
           >
             <View style={s.body}>
               <Badge
                 label={
-                  fleet.isLive ? "ADAPTER SELECTED BY BACKEND" : "LOCAL PREVIEW"
+                  fleet.isLive ? "LIVE BACKEND BRIDGE" : "LOCAL PREVIEW"
                 }
-                tone="orange"
+                tone={fleet.isLive ? "green" : "orange"}
               />
               <Text style={s.text}>
-                Gazebo Harmonic / shapes / hatchback_blue. The driving lab
-                previews Ackermann velocity commands locally.
+                Gazebo Harmonic /{" "}
+                {snapshot.world?.world ?? "shapes"} /{" "}
+                {snapshot.world?.vehicle.model ?? "hatchback_blue"}.
               </Text>
               <Text style={s.caption}>
-                David&apos;s backend provides REST tasks and robot telemetry for
-                both mock and Gazebo adapters. The frontend never publishes ROS
-                or Gazebo commands directly. The separate driving pad remains a
-                local preview, not live teleoperation.
+                The backend streams live car poses, obstacle positions, and
+                station coordinates from /api/v1/world and /api/v1/events, while
+                owning autonomous A/B driving and deadman-leased manual
+                teleoperation (/api/v1/robots/&#123;id&#125;/drive).
               </Text>
             </View>
           </Panel>

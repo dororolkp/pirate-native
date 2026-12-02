@@ -3,6 +3,8 @@ import {
   adaptRobot,
   adaptTask,
   backendTaskSchema,
+  backendWorldSchema,
+  createWorldProjector,
   normalizeBackendUrl,
   WORLD_STATIONS,
   worldToMap,
@@ -76,4 +78,73 @@ describe("David's REST contract", () => {
   ])("rejects unsafe or incorrectly scoped URL %s", (value) =>
     expect(() => normalizeBackendUrl(value)).toThrow(),
   );
+  it("validates /api/v1/world payloads and projects world metres uniformly", () => {
+    const world = backendWorldSchema.parse({
+      adapter: "gazebo",
+      world: "shapes",
+      frame: "world",
+      units: "meters",
+      bounds: { min_x: -18, max_x: 4, min_y: -6, max_y: 9 },
+      stations: {
+        station_a: { id: "station_a", label: "Station A", x: -4, y: 0, theta: 0 },
+        station_b: { id: "station_b", label: "Station B", x: -14, y: 6, theta: 0 },
+      },
+      vehicle: {
+        robot_id: "robot_01",
+        model: "hatchback_blue",
+        length_m: 4.0,
+        width_m: 1.86,
+        body_offset_x_m: 0.3435,
+        wheelbase_m: 2.5165,
+        wheel_separation_m: 1.57,
+        max_steering_rad: 0.45,
+        max_speed_mps: 2.0,
+        min_speed_mps: 0.2,
+        goal_tolerance_m: 1.0,
+        command_topic: "/model/hatchback_blue/cmd_vel",
+        pose_topic: "/world/shapes/pose/info",
+      },
+      obstacles: [
+        {
+          id: "box",
+          name: "box",
+          shape: "box",
+          pose: { x: 0, y: 0, z: 0.5, yaw: 0 },
+          dimensions: { size_x: 1, size_y: 1, size_z: 1 },
+          color: "#ff0000",
+          static: false,
+          live: true,
+        },
+      ],
+      telemetry: {
+        robot_01: {
+          robot_id: "robot_01",
+          connected: true,
+          sim_pose_live: true,
+          cmd_subscribed: true,
+          pose_age_s: 0.02,
+          control_mode: "idle",
+          linear_x: 0,
+          angular_z: 0,
+          speed_mps: 0,
+          steering_rad: 0,
+          reverse: false,
+          maneuvering: false,
+          goal_station: null,
+          goal_distance_m: null,
+          manual_lease_expires_at: null,
+          trail: [{ x: -4, y: 0, theta: 0 }],
+        },
+      },
+      updated_at: new Date().toISOString(),
+    });
+    const projector = createWorldProjector(world.bounds, 800, 420);
+    const p0 = projector.toSvg(0, 0);
+    const p1 = projector.toSvg(1, 1);
+    expect(p1.x - p0.x).toBeCloseTo(projector.scale);
+    expect(p0.y - p1.y).toBeCloseTo(projector.scale);
+    const roundTrip = projector.fromSvg(p1.x, p1.y);
+    expect(roundTrip.x).toBeCloseTo(1);
+    expect(roundTrip.y).toBeCloseTo(1);
+  });
 });

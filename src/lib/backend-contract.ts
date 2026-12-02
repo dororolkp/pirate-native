@@ -44,6 +44,137 @@ export const backendTaskSchema = z.object({
 export type BackendRobot = z.infer<typeof backendRobotSchema>;
 export type BackendTask = z.infer<typeof backendTaskSchema>;
 
+const initialPoseSchema = z.object({
+  x: z.number().finite(),
+  y: z.number().finite(),
+  theta: z.number().finite(),
+  source: z.enum(["simulator_live", "simulator_sdf", "config"]),
+});
+
+const worldBoundsSchema = z.object({
+  min_x: z.number().finite(),
+  max_x: z.number().finite(),
+  min_y: z.number().finite(),
+  max_y: z.number().finite(),
+});
+
+export const backendWorldSchema = z.object({
+  adapter: z.enum(["mock", "gazebo"]),
+  world: z.string().min(1),
+  frame: z.literal("world"),
+  units: z.literal("meters"),
+  bounds: worldBoundsSchema,
+  ground_plane: worldBoundsSchema.optional(),
+  stations: z.record(
+    z.string(),
+    z.object({
+      id: z.string().min(1),
+      label: z.string().min(1),
+      x: z.number().finite(),
+      y: z.number().finite(),
+      theta: z.number().finite(),
+    }),
+  ),
+  initial_pose: initialPoseSchema.optional(),
+  vehicle: z.object({
+    robot_id: z.string().min(1),
+    model: z.string().min(1),
+    length_m: z.number().positive(),
+    width_m: z.number().positive(),
+    body_offset_x_m: z.number().finite(),
+    wheelbase_m: z.number().positive(),
+    wheel_separation_m: z.number().positive(),
+    max_steering_rad: z.number().positive(),
+    max_speed_mps: z.number().positive(),
+    min_speed_mps: z.number().nonnegative(),
+    goal_tolerance_m: z.number().positive(),
+    command_topic: z.string().min(1),
+    pose_topic: z.string().min(1),
+  }),
+  obstacles: z.array(
+    z.object({
+      id: z.string().min(1),
+      name: z.string().min(1),
+      shape: z.enum([
+        "box",
+        "cylinder",
+        "sphere",
+        "capsule",
+        "ellipsoid",
+        "cone",
+      ]),
+      pose: z.object({
+        x: z.number().finite(),
+        y: z.number().finite(),
+        z: z.number().finite(),
+        yaw: z.number().finite(),
+      }),
+      dimensions: z.record(z.string(), z.number().finite()),
+      color: z.string().min(1),
+      static: z.boolean(),
+      live: z.boolean(),
+    }),
+  ),
+  telemetry: z.record(
+    z.string(),
+    z.object({
+      robot_id: z.string().min(1),
+      connected: z.boolean(),
+      sim_pose_live: z.boolean(),
+      cmd_subscribed: z.boolean(),
+      pose_age_s: z.number().finite().nullable(),
+      control_mode: z.enum(["idle", "autonomous", "manual"]),
+      linear_x: z.number().finite(),
+      angular_z: z.number().finite(),
+      speed_mps: z.number().finite(),
+      steering_rad: z.number().finite(),
+      reverse: z.boolean(),
+      maneuvering: z.boolean(),
+      goal_station: z.string().nullable(),
+      goal_distance_m: z.number().finite().nullable(),
+      manual_lease_expires_at: timestamp.nullable(),
+      initial_pose: initialPoseSchema.optional(),
+      trail: z.array(
+        z.object({
+          x: z.number().finite(),
+          y: z.number().finite(),
+          theta: z.number().finite(),
+        }),
+      ),
+    }),
+  ),
+  updated_at: timestamp,
+});
+export type BackendWorld = z.infer<typeof backendWorldSchema>;
+
+export function createWorldProjector(
+  bounds: { min_x: number; max_x: number; min_y: number; max_y: number },
+  viewWidth = 800,
+  viewHeight = 420,
+  padX = 56,
+  padY = 44,
+) {
+  const spanX = Math.max(1, bounds.max_x - bounds.min_x);
+  const spanY = Math.max(1, bounds.max_y - bounds.min_y);
+  const scale = Math.min(
+    (viewWidth - padX * 2) / spanX,
+    (viewHeight - padY * 2) / spanY,
+  );
+  const offsetX = (viewWidth - spanX * scale) / 2;
+  const offsetY = (viewHeight - spanY * scale) / 2;
+  return {
+    scale,
+    toSvg: (x: number, y: number) => ({
+      x: offsetX + (x - bounds.min_x) * scale,
+      y: viewHeight - offsetY - (y - bounds.min_y) * scale,
+    }),
+    fromSvg: (svgX: number, svgY: number) => ({
+      x: bounds.min_x + (svgX - offsetX) / scale,
+      y: bounds.min_y + (viewHeight - offsetY - svgY) / scale,
+    }),
+  };
+}
+
 export function adaptRobot(raw: BackendRobot, receivedAt = Date.now()): Robot {
   return {
     robot_id: raw.robot_id,
