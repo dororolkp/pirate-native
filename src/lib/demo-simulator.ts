@@ -17,15 +17,17 @@ export function addEvent(
   now: number,
   taskId?: string,
 ) {
-  snapshot.events.unshift({
-    event_id: randomUUID(),
-    robot_id: snapshot.robot.robot_id,
-    task_id: taskId,
-    timestamp: iso(now),
-    level,
-    message,
-  });
-  snapshot.events = snapshot.events.slice(0, 60);
+  snapshot.events = [
+    {
+      event_id: randomUUID(),
+      robot_id: snapshot.robot.robot_id,
+      task_id: taskId,
+      timestamp: iso(now),
+      level,
+      message,
+    },
+    ...snapshot.events,
+  ].slice(0, 60);
 }
 /** Seeded examples never represent actual robot operations. */
 export function createDemo(now = Date.now()): FleetSnapshot {

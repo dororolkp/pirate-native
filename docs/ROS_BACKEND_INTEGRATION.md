@@ -1,5 +1,15 @@
 # David's ROS Backend Integration
 
+## Current Integration Handoff
+
+Read [Felix's Cloud Integration](FELIX_CLOUD_INTEGRATION.md) for the December
+meeting checklist, real local headless Gazebo acceptance, SQLite evidence,
+streaming/rendering optimizations and guarded manual driving against the newer
+`dc217cc3` backend extension. The contract sections below describe the requested
+original `5b35ea3` backend, which has no world/station/manual-drive endpoints.
+That version still supports A/B dispatch. Public cloud robotics acceptance
+remains dependent on a secured HTTPS backend and VM access.
+
 ## Verified Contract
 
 Repository: https://github.com/davidcheungo123/ros_backend

@@ -2,6 +2,24 @@
 
 Initial delivery date: **14 November 2026**.
 
+## Felix's December Integration
+
+The December meeting work adds measured mission operations, efficient
+streaming/rendering, capability-aware leased driving and a multi-robot
+monitoring roadmap. Both requested upstream revisions were run locally with
+real headless Gazebo. The existing newer backend extension was also verified
+for world telemetry and manual lease release. SQLite inspection confirmed
+that completed API tasks were persisted.
+
+Verification: 212 frontend unit tests, 72 desktop/mobile browser regressions,
+real browser A/B acceptance against each backend, 61 pinned backend tests and
+68 extended backend tests. Lint, TypeScript and web/Android/iOS JavaScript
+bundle exports passed. Native exports are not signed apps or device tests.
+See [Felix's Integration Handoff](FELIX_CLOUD_INTEGRATION.md) for versions,
+local commands, measured results and the remaining cloud-authentication/VM
+requirements. Production remains a safe demo until an approved secured
+HTTPS backend endpoint is supplied.
+
 ## Free-First Workspace Upgrade
 
 The 27 November 2026 upgrade retains React Native/Expo and adds searchable documentation, a safe command palette, a truthful integration catalogue and explicit opt-in in-memory product insights. Uiverse-inspired cards, original banner geometry and finite accessibility-aware motion use existing dependencies. See [Free-First Stack](FREE_STACK.md).

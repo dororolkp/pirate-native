@@ -83,6 +83,16 @@ function useFleetController() {
       setNow(Date.now());
       setConnectionError(Boolean(apiBase && issue));
       setTelemetryError(issue ?? null);
+      if (apiBase && !issue)
+        setNotice((current) =>
+          current ===
+            "Backend selected. Waiting for authoritative telemetry." ||
+          current === "Backend reachable. Waiting for the robot to connect."
+            ? data.robot.connected
+              ? "Backend connected. Authoritative robot telemetry loaded."
+              : "Backend reachable. Waiting for the robot to connect."
+            : current,
+        );
     });
     const clock = setInterval(() => setNow(Date.now()), 1000);
     const appState = AppState.addEventListener("change", (state) => {
@@ -116,7 +126,9 @@ function useFleetController() {
         switching.current ||
         busy.current ||
         (snapshot &&
-          (activeMission(snapshot) || snapshot.robot.status === "busy")) ||
+          (activeMission(snapshot) ||
+            snapshot.robot.status === "busy" ||
+            snapshot.manual)) ||
         service.current?.canSwitch?.() === false
       )
         throw new Error(
@@ -219,12 +231,14 @@ function useFleetController() {
         "telemetry_refresh",
       ),
     drive: async (command: LiveDriveCommand) => {
-      if (!service.current?.drive || switching.current) return false;
+      if (!service.current?.drive || switching.current || busy.current)
+        return false;
+      const instance = service.current;
       try {
-        await service.current.drive(command);
+        await instance.drive!(command);
         return true;
       } catch (issue) {
-        if (mounted.current)
+        if (mounted.current && service.current === instance)
           setError(
             issue instanceof Error
               ? issue.message
@@ -235,12 +249,16 @@ function useFleetController() {
     },
     stopRobot: async () => {
       if (!service.current?.stopRobot || switching.current) return false;
+      const instance = service.current;
       try {
-        await service.current.stopRobot();
-        if (mounted.current) setNotice("Stop command sent to robot.");
+        await instance.stopRobot!();
+        if (mounted.current && service.current === instance)
+          setNotice(
+            "Backend acknowledged the stop request. Verify the reported robot state.",
+          );
         return true;
       } catch (issue) {
-        if (mounted.current)
+        if (mounted.current && service.current === instance)
           setError(
             issue instanceof Error
               ? issue.message
@@ -249,51 +267,26 @@ function useFleetController() {
         return false;
       }
     },
-    updateStation: async (stationId: StationId, coords: StationCoordinates) => {
-      if (!service.current?.updateStation || switching.current) return false;
-      setPending(true);
-      setError(null);
-      try {
-        await service.current.updateStation(stationId, coords);
-        if (mounted.current) {
-          const label = stationId === "station_a" ? "Station A" : "Station B";
-          setNotice(
-            `${label} updated to (${coords.x.toFixed(2)}, ${coords.y.toFixed(2)} m).`,
-          );
-        }
-        return true;
-      } catch (issue) {
-        if (mounted.current)
-          setError(
-            issue instanceof Error
-              ? issue.message
-              : "Could not update station coordinates.",
-          );
-        return false;
-      } finally {
-        if (mounted.current) setPending(false);
-      }
-    },
-    resetStations: async () => {
-      if (!service.current?.resetStations || switching.current) return false;
-      setPending(true);
-      setError(null);
-      try {
-        await service.current.resetStations();
-        if (mounted.current) setNotice("Stations reset to default coordinates.");
-        return true;
-      } catch (issue) {
-        if (mounted.current)
-          setError(
-            issue instanceof Error
-              ? issue.message
-              : "Could not reset stations.",
-          );
-        return false;
-      } finally {
-        if (mounted.current) setPending(false);
-      }
-    },
+    updateStation: (stationId: StationId, coords: StationCoordinates) =>
+      act(
+        async (instance) => {
+          if (!instance.updateStation)
+            throw new Error("Station editing is unavailable.");
+          await instance.updateStation(stationId, coords);
+        },
+        `${stationId === "station_a" ? "Station A" : "Station B"} updated to (${coords.x.toFixed(2)}, ${coords.y.toFixed(2)} m).`,
+        "telemetry_refresh",
+      ),
+    resetStations: () =>
+      act(
+        async (instance) => {
+          if (!instance.resetStations)
+            throw new Error("Station editing is unavailable.");
+          await instance.resetStations();
+        },
+        "Stations reset to default coordinates.",
+        "telemetry_refresh",
+      ),
   };
 }
 export type FleetController = ReturnType<typeof useFleetController>;

@@ -138,6 +138,13 @@ export interface FleetSnapshot {
   manual: boolean;
   scenario: Scenario;
   world?: WorldState;
+  transport?: {
+    mode: "stream" | "polling" | "paused";
+    latencyMs: number | null;
+    failures: number;
+    lastReadAt: number | null;
+    lastStreamAt: number | null;
+  };
 }
 export const activeMission = (snapshot: FleetSnapshot) =>
   snapshot.missions.find(
@@ -164,6 +171,21 @@ export function dispatchError(
     return snapshot.robot.api_received_at
       ? "API telemetry is stale. Refresh the backend connection."
       : "Telemetry is stale. Wait for a fresh robot heartbeat.";
+  if (snapshot.world?.adapter === "gazebo") {
+    const telemetry = snapshot.world.telemetry[snapshot.robot.robot_id];
+    const worldAge = now - Date.parse(snapshot.world.updated_at);
+    if (
+      !telemetry?.connected ||
+      !telemetry.sim_pose_live ||
+      !telemetry.cmd_subscribed ||
+      telemetry.pose_age_s === null ||
+      telemetry.pose_age_s > 1 ||
+      !Number.isFinite(worldAge) ||
+      worldAge > 10_000 ||
+      worldAge < -10_000
+    )
+      return "Simulator telemetry is stale or its command subscriber is unavailable.";
+  }
   if (snapshot.manual || snapshot.robot.status === "manual")
     return "Disable manual mode before starting an autonomous mission.";
   if (activeMission(snapshot) || snapshot.robot.status === "busy")

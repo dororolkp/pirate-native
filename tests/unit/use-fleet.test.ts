@@ -395,6 +395,27 @@ describe("useFleet and FleetProvider", () => {
       mocks.recordActivity.mock.calls.every((args) => args.length === 3),
     ).toBe(true);
   });
+  it("replaces the connection waiting notice only after authoritative telemetry", () => {
+    const { result } = mount();
+    publish();
+    act(() => {
+      result.current.connectBackend("https://fleet.example");
+    });
+    expect(result.current.notice).toContain(
+      "Waiting for authoritative telemetry",
+    );
+    const offline = createDemo(Date.now());
+    offline.robot.connected = false;
+    offline.robot.status = "offline";
+    act(() => listener(offline));
+    expect(result.current.notice).toBe(
+      "Backend reachable. Waiting for the robot to connect.",
+    );
+    publish();
+    expect(result.current.notice).toBe(
+      "Backend connected. Authoritative robot telemetry loaded.",
+    );
+  });
   it("pauses live polling and handles foreground refresh failures", async () => {
     mocks.apiBase = "https://fleet.example";
     const { result } = mount();

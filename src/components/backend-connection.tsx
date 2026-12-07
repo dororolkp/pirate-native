@@ -14,7 +14,9 @@ export function BackendConnection({ fleet }: { fleet: FleetController }) {
     !fleet.snapshot ||
     Boolean(
       fleet.snapshot &&
-      (activeMission(fleet.snapshot) || fleet.snapshot.robot.status === "busy"),
+      (activeMission(fleet.snapshot) ||
+        fleet.snapshot.robot.status === "busy" ||
+        fleet.snapshot.manual),
     );
   return (
     <GuideTarget id="connection">
@@ -24,8 +26,24 @@ export function BackendConnection({ fleet }: { fleet: FleetController }) {
       >
         <View style={s.body}>
           <Badge
-            label={fleet.isLive ? "LIVE API SELECTED" : "LOCAL DEMO"}
-            tone={fleet.isLive ? "green" : "orange"}
+            label={
+              fleet.isLive
+                ? fleet.connectionError
+                  ? "API UNAVAILABLE"
+                  : fleet.snapshot?.robot.connected
+                    ? "API CONNECTED"
+                    : "API SELECTED / ROBOT OFFLINE"
+                : "LOCAL DEMO"
+            }
+            tone={
+              fleet.isLive
+                ? fleet.connectionError
+                  ? "red"
+                  : fleet.snapshot?.robot.connected
+                    ? "green"
+                    : "orange"
+                : "orange"
+            }
           />
           <Text style={s.text}>
             Mode: {fleet.isLive ? "Live API" : "Local simulation"} / Robot:{" "}
@@ -79,9 +97,11 @@ export function BackendConnection({ fleet }: { fleet: FleetController }) {
             the phone; use your server&apos;s LAN address.
           </Text>
           <Text style={s.caption}>
-            Live telemetry streams via Server-Sent Events (/api/v1/events) with
-            500ms polling fallback; recent history refreshes every 5 seconds.
-            Failed reads back off to 30 seconds (Retry-After up to 60).
+            Web telemetry uses Server-Sent Events (/api/v1/events), with bounded
+            UI updates and read reconciliation every 5 seconds while streaming.
+            Idle/native connections fall back to 500ms polling; recent history
+            refreshes every 5 seconds. Failed reads back off to 30 seconds
+            (Retry-After up to 60).
           </Text>
           {fleet.snapshot?.world ? (
             <View
@@ -107,18 +127,36 @@ export function BackendConnection({ fleet }: { fleet: FleetController }) {
                 Stations:{" "}
                 {Object.values(fleet.snapshot.world.stations)
                   .map(
-                    (st) => `${st.label} (${st.x.toFixed(1)}, ${st.y.toFixed(1)} m)`,
+                    (st) =>
+                      `${st.label} (${st.x.toFixed(1)}, ${st.y.toFixed(1)} m)`,
                   )
                   .join(" · ")}
               </Text>
             </View>
           ) : (
             <Text style={[s.caption, { color: colors.orange }]}>
-              Connect to the backend (e.g. http://localhost:8000) to load live
-              simulator stations, obstacle geometry, and telemetry from
-              /api/v1/world.
+              The pinned backend supports robot poses and A/B tasks. World
+              geometry, editable stations and leased manual driving require the
+              newer backend extension; they are unavailable until it is
+              detected.
             </Text>
           )}
+          <View style={s.separator} />
+          <Text style={s.label}>TEAM DEMONSTRATION CHECKLIST</Text>
+          <Text style={s.caption}>
+            1. Connect to the approved backend and confirm robot status.
+            {"\n"}2. Open Overview, send to Station B, and observe the reported
+            pose.
+            {"\n"}3. Wait for completed status, then send back to Station A.
+            {"\n"}4. Check Mission operations and history for the observed
+            outcome.
+          </Text>
+          <Text style={s.caption}>
+            For cloud acceptance, David must supply an authenticated HTTPS
+            endpoint on the Ubuntu VM. Do not publish a local robot controller
+            through an unauthenticated tunnel. The website talks only to the
+            API, never directly to the database or Gazebo Transport.
+          </Text>
         </View>
       </Panel>
     </GuideTarget>

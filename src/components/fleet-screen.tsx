@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useMemo, useState } from "react";
 import { Text, View } from "react-native";
 import { Bot, CheckCircle2, Flag, Plus, TrendingUp } from "lucide-react-native";
 import { useFleet } from "../hooks/use-fleet";
@@ -32,6 +32,10 @@ import { useLayoutWidth } from "../hooks/use-layout-width";
 import { Logbook } from "./logbook";
 import { WorkspaceHealth } from "./workspace-health";
 import { BackendConnection } from "./backend-connection";
+import {
+  OperationsMonitor,
+  RobotCapabilityRoadmap,
+} from "./operations-monitor";
 import { GuideTarget } from "./guided-tour";
 
 type Tab =
@@ -72,6 +76,20 @@ export function FleetScreen({ tab }: { tab: Tab }) {
   const [selected, setSelected] = useState<Mission | null>(null);
   const [resetOpen, setResetOpen] = useState(false);
   const snapshot = fleet.snapshot;
+  const start =
+    period === "all"
+      ? 0
+      : period === "week"
+        ? fleet.now - 7 * 86_400_000
+        : new Date(new Date(fleet.now).setHours(0, 0, 0, 0)).getTime();
+  const missions = useMemo(
+    () =>
+      (snapshot?.missions ?? []).filter(
+        (m) => Date.parse(m.created_at) >= start,
+      ),
+    [snapshot?.missions, start],
+  );
+  const metrics = useMemo(() => fleetMetrics(missions), [missions]);
   if (!snapshot)
     return (
       <View style={s.stack}>
@@ -92,16 +110,6 @@ export function FleetScreen({ tab }: { tab: Tab }) {
       </View>
     );
   const task = activeMission(snapshot);
-  const start =
-    period === "all"
-      ? 0
-      : period === "week"
-        ? fleet.now - 7 * 86_400_000
-        : new Date(new Date(fleet.now).setHours(0, 0, 0, 0)).getTime();
-  const missions = snapshot.missions.filter(
-    (m) => Date.parse(m.created_at) >= start,
-  );
-  const metrics = fleetMetrics(missions);
   const details = selected
     ? (snapshot.missions.find((m) => m.task_id === selected.task_id) ??
       selected)
@@ -189,6 +197,7 @@ export function FleetScreen({ tab }: { tab: Tab }) {
         )}
       </View>
       <WorkspaceHealth fleet={fleet} />
+      {tab === "Settings" && <BackendConnection fleet={fleet} />}
       {(tab === "Overview" || tab === "Robots") &&
         pair(
           <GuideTarget id="warehouse-map">
@@ -196,8 +205,12 @@ export function FleetScreen({ tab }: { tab: Tab }) {
               snapshot={snapshot}
               now={fleet.now}
               live={fleet.isLive}
-              onUpdateStation={fleet.isLive ? fleet.updateStation : undefined}
-              onResetStations={fleet.isLive ? fleet.resetStations : undefined}
+              onUpdateStation={
+                fleet.isLive && snapshot.world ? fleet.updateStation : undefined
+              }
+              onResetStations={
+                fleet.isLive && snapshot.world ? fleet.resetStations : undefined
+              }
               stationBusy={fleet.pending}
             />
           </GuideTarget>,
@@ -205,6 +218,9 @@ export function FleetScreen({ tab }: { tab: Tab }) {
             <RobotCommandCenter fleet={fleet} expanded={tab === "Robots"} />
           </GuideTarget>,
         )}
+      {(tab === "Overview" || tab === "Analytics") && (
+        <OperationsMonitor fleet={fleet} />
+      )}
       {tab === "Overview" && fleet.isLive && <GazeboDrivingLab />}
       {tab === "Overview" && !fleet.isLive && <SimulationHero live={false} />}
       {tab === "Logbook" && (
@@ -358,7 +374,8 @@ export function FleetScreen({ tab }: { tab: Tab }) {
           <GazeboDrivingLab />
         </GuideTarget>
       )}
-      {(tab === "Robots" || tab === "Settings") && <ArielAssistant />}
+      {tab === "Robots" && <RobotCapabilityRoadmap />}
+      {tab === "Robots" && <ArielAssistant />}
       {(tab === "Overview" || tab === "Analytics") &&
         pair(
           <MissionAnalytics missions={missions} now={fleet.now} />,
@@ -378,7 +395,6 @@ export function FleetScreen({ tab }: { tab: Tab }) {
       )}
       {tab === "Settings" && (
         <View style={s.stack}>
-          <BackendConnection fleet={fleet} />
           <GuideTarget id="privacy">
             <AnalyticsPreferences />
           </GuideTarget>
@@ -388,14 +404,11 @@ export function FleetScreen({ tab }: { tab: Tab }) {
           >
             <View style={s.body}>
               <Badge
-                label={
-                  fleet.isLive ? "LIVE BACKEND BRIDGE" : "LOCAL PREVIEW"
-                }
+                label={fleet.isLive ? "LIVE BACKEND BRIDGE" : "LOCAL PREVIEW"}
                 tone={fleet.isLive ? "green" : "orange"}
               />
               <Text style={s.text}>
-                Gazebo Harmonic /{" "}
-                {snapshot.world?.world ?? "shapes"} /{" "}
+                Gazebo Harmonic / {snapshot.world?.world ?? "shapes"} /{" "}
                 {snapshot.world?.vehicle.model ?? "hatchback_blue"}.
               </Text>
               <Text style={s.caption}>
@@ -483,11 +496,14 @@ export function FleetScreen({ tab }: { tab: Tab }) {
               <Text style={s.caption}>
                 Felix&apos;s workspace is a local label, not an authenticated
                 account. This MVP connects one robot through David&apos;s
-                backend. Multi-robot operations, authentication and live manual
-                teleoperation remain future work.
+                backend. Leased manual driving requires the newer world/teleop
+                extension. Multi-robot execution and authenticated cloud control
+                remain team milestones.
               </Text>
             </View>
           </Panel>
+          <RobotCapabilityRoadmap />
+          <ArielAssistant />
         </View>
       )}
       <View

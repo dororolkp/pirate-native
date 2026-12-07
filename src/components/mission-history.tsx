@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { Text, TextInput, View } from "react-native";
 import { Download, ChevronLeft, ChevronRight } from "lucide-react-native";
 import { FleetEvent, Mission, STATIONS, TaskStatus } from "../lib/fleet-domain";
@@ -17,7 +17,7 @@ export const statusTone = (status: TaskStatus) =>
       : status === "queued" || status === "running"
         ? "orange"
         : "neutral";
-export function MissionHistory({
+export const MissionHistory = memo(function MissionHistory({
   missions,
   viewMission,
   compact = false,
@@ -198,7 +198,7 @@ export function MissionHistory({
       </View>
     </Panel>
   );
-}
+});
 export function ActivityTimeline({
   events,
   limit = 8,

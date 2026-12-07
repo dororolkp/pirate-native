@@ -14,6 +14,7 @@ import {
 } from "../lib/gazebo-contract";
 import { useFleet } from "../hooks/use-fleet";
 import { activeMission, isStale } from "../lib/fleet-domain";
+import { manualDriveError } from "../lib/operations";
 import { Badge, Button, colors, Panel, s } from "./ui";
 
 const LEASE_MS = 300;
@@ -26,7 +27,12 @@ function computeCommandFromKeys(
   steeringLimit: number,
 ) {
   if (keys.size === 0 || keys.has("stop")) {
-    return { action: "stop" as DriveAction, linear_x: 0, angular_z: 0, steering: 0 };
+    return {
+      action: "stop" as DriveAction,
+      linear_x: 0,
+      angular_z: 0,
+      steering: 0,
+    };
   }
   const hasFwd = keys.has("forward");
   const hasRev = keys.has("reverse");
@@ -67,13 +73,20 @@ export function GazeboDrivingLab() {
   const live = fleet.isLive;
   const snapshot = fleet.snapshot;
   const worldState = snapshot?.world;
+  const hasDrivingExtension = Boolean(worldState);
   const robot = snapshot?.robot;
   const telemetry = robot ? worldState?.telemetry[robot.robot_id] : undefined;
   const task = snapshot ? activeMission(snapshot) : undefined;
   const online = Boolean(
-    robot && robot.connected && !isStale(robot, fleet.now) && !fleet.connectionError,
+    robot &&
+    robot.connected &&
+    !isStale(robot, fleet.now) &&
+    !fleet.connectionError,
   );
-  const liveReady = live && online && !task;
+  const driveIssue = snapshot
+    ? manualDriveError(snapshot, fleet.now)
+    : "Waiting for telemetry.";
+  const liveReady = live && online && !fleet.pending && !driveIssue;
 
   const wheelbase = worldState?.vehicle.wheelbase_m ?? GAZEBO_PROFILE.wheelbase;
   const steeringLimit =
@@ -122,12 +135,40 @@ export function GazeboDrivingLab() {
       pointerActionRef.current = null;
       setAction("stop");
       setLiveCmd({ action: "stop", linear_x: 0, angular_z: 0 });
-      if (live && (sendStop || wasSendingRef.current)) {
+      if (
+        live &&
+        (wasSendingRef.current || (sendStop && hasDrivingExtension))
+      ) {
         wasSendingRef.current = false;
         void stopRobotRef.current();
       }
     },
-    [live],
+    [live, hasDrivingExtension],
+  );
+  const sendPulse = useCallback(
+    (computed: { linear_x: number; angular_z: number }) => {
+      wasSendingRef.current = true;
+      void driveRef
+        .current({
+          linear_x: computed.linear_x,
+          angular_z: computed.angular_z,
+          lease_ms: LEASE_MS,
+          sequence: seqRef.current,
+        })
+        .then((ok) => {
+          if (!ok) {
+            heldKeysRef.current.clear();
+            pointerActionRef.current = null;
+            setAction("stop");
+            setLiveCmd({ action: "stop", linear_x: 0, angular_z: 0 });
+            if (wasSendingRef.current) {
+              wasSendingRef.current = false;
+              void stopRobotRef.current();
+            }
+          }
+        });
+    },
+    [],
   );
 
   // Deadman command loop in live mode
@@ -143,6 +184,10 @@ export function GazeboDrivingLab() {
         steeringLimit,
       );
       if (computed.action === "stop" || !liveReadyRef.current) {
+        if (!liveReadyRef.current) {
+          heldKeysRef.current.clear();
+          pointerActionRef.current = null;
+        }
         if (wasSendingRef.current) {
           wasSendingRef.current = false;
           void stopRobotRef.current();
@@ -151,13 +196,7 @@ export function GazeboDrivingLab() {
       }
       seqRef.current += 1;
       setSequence(seqRef.current);
-      wasSendingRef.current = true;
-      void driveRef.current({
-        linear_x: computed.linear_x,
-        angular_z: computed.angular_z,
-        lease_ms: LEASE_MS,
-        sequence: seqRef.current,
-      });
+      sendPulse(computed);
     }, DRIVE_TICK_MS);
     return () => {
       clearInterval(timer);
@@ -166,7 +205,31 @@ export function GazeboDrivingLab() {
         void stopRobotRef.current();
       }
     };
-  }, [live, speed, wheelbase, steeringLimit]);
+  }, [live, speed, wheelbase, steeringLimit, sendPulse]);
+
+  useEffect(() => {
+    if (Platform.OS !== "web") return;
+    const blur = () => {
+      if (!wasSendingRef.current && !pointerActionRef.current) return;
+      heldKeysRef.current.clear();
+      pointerActionRef.current = null;
+      setAction("stop");
+      setLiveCmd({ action: "stop", linear_x: 0, angular_z: 0 });
+      if (wasSendingRef.current) {
+        wasSendingRef.current = false;
+        void stopRobotRef.current();
+      }
+    };
+    const visibility = () => {
+      if (document.hidden) blur();
+    };
+    window.addEventListener("blur", blur);
+    document.addEventListener("visibilitychange", visibility);
+    return () => {
+      window.removeEventListener("blur", blur);
+      document.removeEventListener("visibilitychange", visibility);
+    };
+  }, []);
 
   useEffect(() => {
     const listener = AppState.addEventListener("change", (state) => {
@@ -202,6 +265,7 @@ export function GazeboDrivingLab() {
       )
         return;
       const mapped = keys[event.key];
+      if (event.repeat) return;
       if (mapped || event.key === " " || event.key === "Escape") {
         event.preventDefault();
         if (!mapped) {
@@ -213,13 +277,7 @@ export function GazeboDrivingLab() {
         setSequence(seqRef.current);
         const computed = syncActiveCommand();
         if (live && liveReadyRef.current && computed.action !== "stop") {
-          wasSendingRef.current = true;
-          void driveRef.current({
-            linear_x: computed.linear_x,
-            angular_z: computed.angular_z,
-            lease_ms: LEASE_MS,
-            sequence: seqRef.current,
-          });
+          sendPulse(computed);
         }
       }
     };
@@ -248,7 +306,7 @@ export function GazeboDrivingLab() {
       document.removeEventListener("visibilitychange", loseFocus);
       stop(true);
     };
-  }, [keyboard, live, stop, syncActiveCommand]);
+  }, [keyboard, live, stop, syncActiveCommand, sendPulse]);
 
   const previewCommand = previewDrive(action, speed, sequence);
 
@@ -262,13 +320,7 @@ export function GazeboDrivingLab() {
     setSequence(seqRef.current);
     const computed = syncActiveCommand();
     if (live && liveReady) {
-      wasSendingRef.current = true;
-      void fleet.drive({
-        linear_x: computed.linear_x,
-        angular_z: computed.angular_z,
-        lease_ms: LEASE_MS,
-        sequence: seqRef.current,
-      });
+      sendPulse(computed);
     }
   };
 
@@ -281,7 +333,9 @@ export function GazeboDrivingLab() {
     }
   };
 
-  const speedOptions = [0.2, 0.5, 1, 1.5, 2].filter((v) => v <= maxSpeed + 0.01);
+  const speedOptions = [0.2, 0.5, 1, 1.5, 2].filter(
+    (v) => v <= maxSpeed + 0.01,
+  );
 
   return (
     <Panel
@@ -330,7 +384,8 @@ export function GazeboDrivingLab() {
             ? task
               ? `Manual driving is locked while autonomous mission ${task.task_id} is active. Cancel or wait for completion to drive manually.`
               : online
-                ? "Hold buttons or enable keyboard (Arrow keys / WASD, including combos like Down+Left for reverse-turn). Releasing or losing focus stops the car automatically."
+                ? (driveIssue ??
+                  "Hold buttons or enable keyboard (Arrow keys / WASD, including combos like Down+Left for reverse-turn). Release or lose focus to request a stop.")
                 : "Waiting for Gazebo simulator pose stream and cmd_vel subscriber before accepting live drive commands."
             : "Hold a direction to inspect its velocity command. Release to clear it. Left/right preview forward turning arcs, not sideways movement."}
         </Text>
@@ -348,11 +403,27 @@ export function GazeboDrivingLab() {
           <View style={[s.row, { justifyContent: "center" }]}>
             {(
               [
-                ["forward", live ? "Drive forward" : "Preview forward", ArrowUp],
-                ["left", live ? "Drive left arc" : "Preview left arc", ArrowLeft],
+                [
+                  "forward",
+                  live ? "Drive forward" : "Preview forward",
+                  ArrowUp,
+                ],
+                [
+                  "left",
+                  live ? "Drive left arc" : "Preview left arc",
+                  ArrowLeft,
+                ],
                 ["stop", live ? "Stop robot" : "Clear driving preview", Square],
-                ["right", live ? "Drive right arc" : "Preview right arc", ArrowRight],
-                ["reverse", live ? "Drive reverse" : "Preview reverse", ArrowDown],
+                [
+                  "right",
+                  live ? "Drive right arc" : "Preview right arc",
+                  ArrowRight,
+                ],
+                [
+                  "reverse",
+                  live ? "Drive reverse" : "Preview reverse",
+                  ArrowDown,
+                ],
               ] as const
             ).map(([value, label, Icon]) => {
               const disabled = live && value !== "stop" && !liveReady;
@@ -485,27 +556,27 @@ export function GazeboDrivingLab() {
             ]}
           >
             {live
-              ? `Server-side deadman safety active (${LEASE_MS} ms lease)`
+              ? worldState
+                ? `Backend leased-driving extension (${LEASE_MS} ms requested lease)`
+                : "Leased manual driving is unavailable on this backend"
               : "Not a live controller or emergency stop"}
           </Text>
-          <Text
-            style={[
-              s.caption,
-              { color: live ? "#166534" : "#765015" },
-            ]}
-          >
+          <Text style={[s.caption, { color: live ? "#166534" : "#765015" }]}>
             {live
-              ? "Each drive pulse refreshes a 300 ms server lease. If the browser closes, loses focus, or drops packets, the backend automatically publishes zero velocity to Gazebo. Still not a certified physical E-stop."
+              ? "The extended backend enforces a deadman lease. The client allows one bounded pulse at a time, drops overlapping pulses, and requests a stop after failures or focus loss. Network timing cannot guarantee physical stopping. This is not a certified E-stop."
               : "The future backend must own control leases, stale-telemetry guards and a deadman timeout. A browser closing cannot guarantee a safe stop."}
           </Text>
         </View>
         <Text selectable style={s.caption}>
-          {live ? `Active topic: ${commandTopic}` : `Prepared topic: ${commandTopic}`}
+          {live
+            ? `Active topic: ${commandTopic}`
+            : `Prepared topic: ${commandTopic}`}
         </Text>
         {live ? (
           <Button
-            label="Emergency stop car"
+            label="Request robot stop"
             danger
+            disabled={!worldState}
             onPress={() => stop(true)}
           />
         ) : (

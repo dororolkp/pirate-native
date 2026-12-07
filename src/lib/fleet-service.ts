@@ -1,6 +1,7 @@
 import AsyncStorage from "@react-native-async-storage/async-storage";
 import { z } from "zod";
 import { ApiRequestError, JsonApiClient, pollingDelay } from "./network";
+import { manualDriveError } from "./operations";
 import {
   adaptRobot,
   adaptTask,
@@ -112,7 +113,10 @@ export interface FleetService {
   refresh(): Promise<void>;
   drive?(command: LiveDriveCommand): Promise<void>;
   stopRobot?(): Promise<void>;
-  updateStation?(stationId: StationId, coords: StationCoordinates): Promise<void>;
+  updateStation?(
+    stationId: StationId,
+    coords: StationCoordinates,
+  ): Promise<void>;
   resetStations?(): Promise<void>;
   setActive?(active: boolean): void;
   canSwitch?(): boolean;
@@ -259,9 +263,21 @@ export class ApiFleetService implements FleetService {
   private nextPollAt = 0;
   private historyAt = 0;
   private revision = 0;
+  private lastRobotStreamAt = 0;
+  private worldAt = 0;
+  private publishTimer?: ReturnType<typeof setTimeout>;
+  private latencyMs: number | null = null;
+  private lastReadAt: number | null = null;
+  private driveClient: JsonApiClient;
+  private stopClient: JsonApiClient;
+  private driving?: Promise<void>;
+  private stopping?: Promise<void>;
   constructor(baseUrl: string) {
     this.baseUrl = baseUrl.replace(/\/+$/, "");
     this.client = new JsonApiClient(baseUrl);
+    // Late motion commands are worse than dropped pulses. Never queue or replay them.
+    this.driveClient = new JsonApiClient(baseUrl, 250);
+    this.stopClient = new JsonApiClient(baseUrl, 2000);
   }
   private async request(
     path: string,
@@ -272,11 +288,7 @@ export class ApiFleetService implements FleetService {
   }
   private startEventStream() {
     this.stopEventStream();
-    if (
-      !this.active ||
-      this.stopped ||
-      typeof EventSource === "undefined"
-    )
+    if (!this.active || this.stopped || typeof EventSource === "undefined")
       return;
     try {
       const source = new EventSource(`${this.baseUrl}/api/v1/events`);
@@ -286,12 +298,17 @@ export class ApiFleetService implements FleetService {
           const envelope = JSON.parse((event as MessageEvent).data);
           const parsed = backendRobotSchema.safeParse(envelope?.data);
           if (!parsed.success || parsed.data.robot_id !== ROBOT_ID) return;
+          if (
+            Date.parse(parsed.data.updated_at) <
+            Date.parse(this.snapshot.robot.heartbeat_at)
+          )
+            return;
+          this.lastRobotStreamAt = Date.now();
           this.snapshot = {
             ...this.snapshot,
             robot: adaptRobot(parsed.data),
           };
-          this.connectionIssue = undefined;
-          this.publish();
+          this.schedulePublish();
         } catch {
           // Ignore malformed SSE frames; polling remains authoritative fallback.
         }
@@ -302,6 +319,12 @@ export class ApiFleetService implements FleetService {
           const envelope = JSON.parse((event as MessageEvent).data);
           const parsed = backendWorldSchema.safeParse(envelope?.data);
           if (!parsed.success) return;
+          if (
+            this.world &&
+            Date.parse(parsed.data.updated_at) <
+              Date.parse(this.world.updated_at)
+          )
+            return;
           this.world = parsed.data;
           this.worldSupported = true;
           if (this.snapshot) {
@@ -311,7 +334,7 @@ export class ApiFleetService implements FleetService {
               manual: telemetry?.control_mode === "manual",
               world: parsed.data,
             };
-            this.publish();
+            this.schedulePublish();
           }
         } catch {
           // Ignore malformed SSE frames.
@@ -326,6 +349,15 @@ export class ApiFleetService implements FleetService {
           const existing = this.snapshot.missions.find(
             (m) => m.task_id === parsed.data.task_id,
           );
+          if (
+            existing &&
+            ((existing.status !== "queued" &&
+              Date.parse(parsed.data.updated_at) <
+                Date.parse(existing.updated_at)) ||
+              (["completed", "failed", "canceled"].includes(existing.status) &&
+                ["queued", "running"].includes(parsed.data.state)))
+          )
+            return;
           const adapted = adaptTask(parsed.data, existing?.origin);
           this.snapshot = {
             ...this.snapshot,
@@ -336,7 +368,7 @@ export class ApiFleetService implements FleetService {
               ),
             ].slice(0, 200),
           };
-          this.publish();
+          this.schedulePublish();
         } catch {
           // Ignore malformed SSE frames.
         }
@@ -349,6 +381,7 @@ export class ApiFleetService implements FleetService {
   private stopEventStream() {
     this.eventSource?.close();
     this.eventSource = undefined;
+    this.lastRobotStreamAt = 0;
   }
   private startPolling() {
     clearInterval(this.timer);
@@ -366,17 +399,49 @@ export class ApiFleetService implements FleetService {
   canSwitch() {
     return (
       !this.mutating &&
+      !this.driving &&
+      !this.stopping &&
       !this.ambiguous &&
+      !this.snapshot?.manual &&
       !(
         this.snapshot &&
         (activeMission(this.snapshot) || this.snapshot.robot.status === "busy")
       )
     );
   }
+  private streamCurrent() {
+    return (
+      this.lastRobotStreamAt > 0 && Date.now() - this.lastRobotStreamAt < 2000
+    );
+  }
+  private schedulePublish() {
+    if (this.publishTimer || this.stopped) return;
+    // Coalesce 10-20 Hz robot/world/task bursts into at most ten UI updates/second.
+    this.publishTimer = setTimeout(() => {
+      this.publishTimer = undefined;
+      this.publish();
+    }, 100);
+  }
   private publish() {
+    clearTimeout(this.publishTimer);
+    this.publishTimer = undefined;
+    // API payloads are replaced, never edited in place; share unchanged history/world data.
     if (!this.stopped)
       this.listener?.(
-        clone(this.snapshot ?? emptyLiveSnapshot()),
+        {
+          ...(this.snapshot ?? emptyLiveSnapshot()),
+          transport: {
+            mode: !this.active
+              ? "paused"
+              : this.streamCurrent()
+                ? "stream"
+                : "polling",
+            latencyMs: this.latencyMs,
+            failures: this.failures,
+            lastReadAt: this.lastReadAt,
+            lastStreamAt: this.lastRobotStreamAt || null,
+          },
+        },
         this.ambiguous
           ? "Command outcome is unknown. Dispatch is locked for this session. Ask the backend operator to reconcile before restarting."
           : this.connectionIssue,
@@ -392,8 +457,11 @@ export class ApiFleetService implements FleetService {
     return () => {
       this.stopped = true;
       clearInterval(this.timer);
+      clearTimeout(this.publishTimer);
       this.stopEventStream();
       this.client.abortAll();
+      this.driveClient.abortAll();
+      this.stopClient.abortAll();
       this.listener = undefined;
     };
   }
@@ -407,6 +475,7 @@ export class ApiFleetService implements FleetService {
   }
   private async fetchSnapshot() {
     const revision = this.revision;
+    const started = Date.now();
     try {
       const raw = await this.request("/robots");
       const backendRobot = z
@@ -415,7 +484,12 @@ export class ApiFleetService implements FleetService {
         .find((r) => r.robot_id === ROBOT_ID);
       if (!backendRobot)
         throw new Error("Configured robot is missing from the API response.");
-      const robot = adaptRobot(backendRobot);
+      const robot =
+        this.snapshot &&
+        Date.parse(this.snapshot.robot.heartbeat_at) >
+          Date.parse(backendRobot.updated_at)
+          ? this.snapshot.robot
+          : adaptRobot(backendRobot);
       const task = this.snapshot && activeMission(this.snapshot);
       const taskId = backendRobot.current_task_id ?? task?.task_id;
       const updated = taskId
@@ -450,15 +524,19 @@ export class ApiFleetService implements FleetService {
       if (this.stopped || revision !== this.revision) return;
       // Fetch live simulator world state (obstacles, bounds, vehicle specs, telemetry, trail).
       // Gracefully skipped when talking to a legacy backend that does not publish /api/v1/world.
-      if (this.worldSupported !== false) {
+      if (this.worldSupported !== false && Date.now() >= this.worldAt) {
         try {
           const rawWorld = await this.request("/world");
           const parsedWorld = backendWorldSchema.safeParse(rawWorld);
           if (parsedWorld.success) {
-            this.world = parsedWorld.data;
+            if (
+              !this.world ||
+              Date.parse(parsedWorld.data.updated_at) >=
+                Date.parse(this.world.updated_at)
+            )
+              this.world = parsedWorld.data;
             this.worldSupported = true;
-          } else {
-            this.worldSupported = false;
+            this.worldAt = Date.now() + (this.streamCurrent() ? 5000 : 500);
           }
         } catch (worldErr) {
           if (
@@ -474,7 +552,12 @@ export class ApiFleetService implements FleetService {
       const telemetry = this.world?.telemetry[ROBOT_ID];
       // Read the latest local list after fetching to preserve concurrently accepted task IDs.
       const snapshot: FleetSnapshot = {
-        robot,
+        robot:
+          this.snapshot &&
+          Date.parse(this.snapshot.robot.heartbeat_at) >
+            Date.parse(robot.heartbeat_at)
+            ? this.snapshot.robot
+            : robot,
         missions: this.snapshot?.missions ?? [],
         events: this.snapshot?.events ?? [],
         manual:
@@ -491,20 +574,41 @@ export class ApiFleetService implements FleetService {
           ...snapshot.missions.filter(
             (item) => !history.some((entry) => entry.task_id === item.task_id),
           ),
-          ...history.map((item) =>
-            adaptTask(item, known.get(item.task_id)?.origin),
-          ),
+          ...history.map((item) => {
+            const previous = known.get(item.task_id);
+            return previous &&
+              ((previous.status !== "queued" &&
+                Date.parse(previous.updated_at) >
+                  Date.parse(item.updated_at)) ||
+                (["completed", "failed", "canceled"].includes(
+                  previous.status,
+                ) &&
+                  ["queued", "running"].includes(item.state)))
+              ? previous
+              : adaptTask(item, previous?.origin);
+          }),
         ]
           .sort((a, b) => Date.parse(b.created_at) - Date.parse(a.created_at))
           .slice(0, 200);
         this.historyAt = Date.now() + 5000;
       }
       if (updated) {
+        const latest = snapshot.missions.find(
+          (m) => m.task_id === updated.task_id,
+        );
+        const authoritative =
+          latest &&
+          ((latest.status !== "queued" &&
+            Date.parse(latest.updated_at) > Date.parse(updated.updated_at)) ||
+            (["completed", "failed", "canceled"].includes(latest.status) &&
+              ["queued", "running"].includes(updated.status)))
+            ? latest
+            : updated;
         snapshot.missions = [
-          updated,
+          authoritative,
           ...snapshot.missions.filter((m) => m.task_id !== updated.task_id),
         ].slice(0, 200);
-        if (updated.status !== task?.status)
+        if (authoritative === updated && updated.status !== task?.status)
           addEvent(
             snapshot,
             `Mission ${updated.task_id}: ${updated.status}${updated.error ? ` - ${updated.error}` : ""}.`,
@@ -527,7 +631,9 @@ export class ApiFleetService implements FleetService {
       this.snapshot = snapshot;
       this.connectionIssue = undefined;
       this.failures = 0;
-      this.nextPollAt = Date.now() + 500;
+      this.latencyMs = Date.now() - started;
+      this.lastReadAt = Date.now();
+      this.nextPollAt = Date.now() + (this.streamCurrent() ? 5000 : 500);
     } catch (error) {
       if (this.stopped || revision !== this.revision) return;
       this.failures += 1;
@@ -547,7 +653,8 @@ export class ApiFleetService implements FleetService {
     this.publish();
   }
   async dispatch(destination: StationId) {
-    if (this.mutating) throw new Error("Another command is pending.");
+    if (this.mutating || this.driving || this.stopping)
+      throw new Error("Another command is pending.");
     if (this.ambiguous)
       throw new Error(
         "Command outcome is unknown. Reconcile with the backend operator before restarting.",
@@ -586,20 +693,22 @@ export class ApiFleetService implements FleetService {
       }
       const timestamp = new Date().toISOString();
       this.revision += 1;
-      this.snapshot.missions.unshift({
-        task_id: result.task_id,
-        robot_id: this.snapshot.robot.robot_id,
-        destination,
-        origin: {
-          x: this.snapshot.robot.pose.x,
-          y: this.snapshot.robot.pose.y,
+      this.snapshot.missions = [
+        {
+          task_id: result.task_id,
+          robot_id: this.snapshot.robot.robot_id,
+          destination,
+          origin: {
+            x: this.snapshot.robot.pose.x,
+            y: this.snapshot.robot.pose.y,
+          },
+          status: "queued" as const,
+          progress: 0,
+          created_at: timestamp,
+          updated_at: timestamp,
         },
-        status: "queued",
-        progress: 0,
-        created_at: timestamp,
-        updated_at: timestamp,
-      });
-      this.snapshot.missions = this.snapshot.missions.slice(0, 200);
+        ...this.snapshot.missions,
+      ].slice(0, 200);
       addEvent(
         this.snapshot,
         `Mission ${result.task_id} accepted by backend.`,
@@ -649,26 +758,62 @@ export class ApiFleetService implements FleetService {
   }
   async drive(command: LiveDriveCommand) {
     if (!this.snapshot) throw new Error("Wait for a backend connection.");
-    await this.request(`/robots/${encodeURIComponent(ROBOT_ID)}/drive`, {
-      method: "POST",
-      body: JSON.stringify({
-        linear_x: command.linear_x,
-        angular_z: command.angular_z,
-        lease_ms: command.lease_ms ?? 300,
-        sequence: command.sequence,
-      }),
-    });
+    if (!this.active || this.stopped || this.connectionIssue || this.ambiguous)
+      throw new Error(
+        "Manual driving is blocked until the connection is healthy.",
+      );
+    const error = manualDriveError(this.snapshot, Date.now());
+    if (error) throw new Error(error);
+    if (this.driving || this.stopping) return;
+    const vehicle = this.snapshot.world!.vehicle;
+    const maxYaw =
+      (Math.abs(command.linear_x) * Math.tan(vehicle.max_steering_rad)) /
+      vehicle.wheelbase_m;
+    if (
+      !Number.isFinite(command.linear_x) ||
+      !Number.isFinite(command.angular_z) ||
+      Math.abs(command.linear_x) > vehicle.max_speed_mps ||
+      Math.abs(command.angular_z) > maxYaw + 1e-6
+    )
+      throw new Error("Drive command exceeds advertised Ackermann limits.");
+    this.driving = this.driveClient
+      .request(`/api/v1/robots/${encodeURIComponent(ROBOT_ID)}/drive`, {
+        method: "POST",
+        body: JSON.stringify({
+          linear_x: command.linear_x,
+          angular_z: command.angular_z,
+          lease_ms: 300,
+        }),
+      })
+      .then(() => undefined)
+      .finally(() => {
+        this.driving = undefined;
+      });
+    return this.driving;
   }
   async stopRobot() {
     if (!this.snapshot) return;
-    const raw = await this.request(
-      `/robots/${encodeURIComponent(ROBOT_ID)}/stop`,
-      {
-        method: "POST",
-      },
+    if (!this.snapshot.world)
+      throw new Error(
+        "This backend does not provide a stop endpoint. Use task cancellation.",
+      );
+    if (this.stopping) return this.stopping;
+    this.stopping = this.performStop().finally(() => {
+      this.stopping = undefined;
+    });
+    return this.stopping;
+  }
+  private async performStop() {
+    // Finish the one bounded pulse before STOP; no new pulse can enter meanwhile.
+    await this.driving?.catch(() => undefined);
+    const raw = await this.stopClient.request(
+      `/api/v1/robots/${encodeURIComponent(ROBOT_ID)}/stop`,
+      { method: "POST" },
     );
     const parsed = backendRobotSchema.safeParse(raw);
-    if (parsed.success && !this.stopped) {
+    if (!parsed.success || parsed.data.robot_id !== ROBOT_ID)
+      throw new Error("Stop was not acknowledged for the configured robot.");
+    if (!this.stopped && this.snapshot) {
       this.revision += 1;
       this.snapshot = {
         ...this.snapshot,
@@ -692,12 +837,14 @@ export class ApiFleetService implements FleetService {
       }),
     });
     this.worldSupported = true;
+    this.worldAt = 0;
     await this.refresh();
   }
   async resetStations() {
     if (!this.snapshot) throw new Error("Wait for a backend connection.");
     await this.request("/stations/reset", { method: "POST" });
     this.worldSupported = true;
+    this.worldAt = 0;
     await this.refresh();
   }
   async demo() {

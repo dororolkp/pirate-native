@@ -13,7 +13,13 @@ An Expo + React Native application for **web, iOS, and Android**, using native v
 
 ## Gazebo Driving Lab
 
-The Robots screen includes colorful Gazebo Harmonic driving previews based on [painpongpoint/Gazebo-Simulator](https://github.com/painpongpoint/Gazebo-Simulator). That pad remains a **local command preview**, not live teleoperation. Separately, **Settings -> Connect backend** enables David's REST A/B tasks, robot telemetry and mission history. His backend selects mock versus Gazebo; the app does not publish ROS commands directly.
+The Robots screen includes Gazebo Harmonic driving controls based on [painpongpoint/Gazebo-Simulator](https://github.com/painpongpoint/Gazebo-Simulator). In demo mode the pad is a **local command preview**. **Settings -> Connect backend** enables David's REST A/B tasks, robot telemetry and mission history. The newer backend's world/teleoperation extension also enables bounded, deadman-leased manual driving; the pinned original backend keeps those controls disabled. The backend selects mock versus Gazebo; the app does not publish ROS commands directly.
+
+## Felix's Cloud Integration
+
+The meeting checklist now has a responsive **Mission operations** monitor, observed throughput/P95/queue metrics, capability-aware controls, efficient streaming with polling fallback, and a robot-type interface roadmap. Actual headless Gazebo A/B navigation was verified against both the requested backend revision and the newer world/teleoperation extension, including API task persistence in SQLite.
+
+Read [Felix's Integration Handoff](docs/FELIX_CLOUD_INTEGRATION.md) for exact revisions, measured results, local launcher commands and the remaining authenticated cloud endpoint/VM requirements. Local preview: `http://localhost:8090`; isolated extended backend: `http://127.0.0.1:8017`. Enter that backend in Settings, then use Overview to dispatch. The production website remains a safe demo until an approved HTTPS endpoint is configured.
 
 Select **Start guided tour** in the header for highlighted, step-by-step explanations across all screens. Read [Felix's Frontend Guide](docs/FRONTEND_GUIDE.md) for setup, a team-demo workflow and a complete button reference, and [ROS Backend Integration](docs/ROS_BACKEND_INTEGRATION.md) for verified payloads and map conversion.
 

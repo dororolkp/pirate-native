@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 export default defineConfig({
   testDir: "./tests/e2e",
-  outputDir: join(tmpdir(), "pirate-native-playwright-results"),
+  outputDir: join(tmpdir(), `pirate-native-playwright-results-${process.pid}`),
   timeout: 45_000,
   expect: { timeout: 10_000 },
   fullyParallel: true,
