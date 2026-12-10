@@ -1,6 +1,67 @@
 import { expect, test } from "@playwright/test";
-import { backendRobot, backendTask } from "../unit/backend-fixtures";
+import {
+  backendRobot,
+  backendTask,
+  backendWorld,
+} from "../unit/backend-fixtures";
 import { GUIDE_STEPS } from "../../src/lib/guide-steps";
+
+test("preserves David's sync-init simulator graph and measurement strip", async ({
+  page,
+}) => {
+  const commands: string[] = [];
+  await page.route("https://backend.example/api/v1/**", async (route) => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname;
+    if (request.method() !== "GET") commands.push(path);
+    if (path.endsWith("/events")) {
+      await route.abort();
+      return;
+    }
+    await route.fulfill({
+      json: path.endsWith("/world")
+        ? backendWorld()
+        : path.endsWith("/robots")
+          ? [backendRobot()]
+          : [],
+    });
+  });
+  await page.goto("/settings");
+  await page
+    .getByRole("textbox", { name: "Backend server URL" })
+    .fill("https://backend.example");
+  await page
+    .getByRole("button", { name: "Connect backend", exact: true })
+    .click();
+  await expect(page.getByText(/LIVE SIMULATOR WORLD SYNCED/)).toBeAttached();
+  for (const tab of ["Overview", "Robots"]) {
+    await page.getByRole("link", { name: tab, exact: true }).click();
+    await expect(
+      page.getByRole("heading", {
+        name: "Live simulator environment",
+        exact: true,
+      }),
+    ).toBeAttached();
+    await expect(
+      page.getByRole("img", { name: /robot_01 at x -4.00, y 0.00 metres/ }),
+    ).toBeAttached();
+    for (const measurement of [
+      "CAR POSITION",
+      "INITIAL POSITION (SIM)",
+      "HEADING (θ)",
+      "SPEED / GEAR",
+      "STEERING / YAW",
+      "GOAL DISTANCE",
+      "SIMULATOR LINK",
+    ]) {
+      await expect(page.getByText(measurement, { exact: true })).toBeAttached();
+    }
+    await expect(
+      page.getByRole("button", { name: "Follow car", exact: true }),
+    ).toBeAttached();
+  }
+  expect(commands).toEqual([]);
+});
 
 test("guided workflow highlights targets across routes without issuing commands", async ({
   page,
@@ -94,6 +155,12 @@ test("David's payloads drive the live map, history and acknowledged cancellation
   await expect(
     page.getByText("Battery not reported", { exact: true }),
   ).toBeVisible();
+  await expect(
+    page.getByText("LIVE WORLD POSE", { exact: true }),
+  ).toBeAttached();
+  await expect(
+    page.getByText("x: -4.00 m · y: 0.00 m · θ: 0°", { exact: true }),
+  ).toBeAttached();
   await page
     .getByRole("button", { name: "Send to Station B", exact: true })
     .click();

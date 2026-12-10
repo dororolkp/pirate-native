@@ -41,6 +41,38 @@ test("renders the shared dashboard without page errors or horizontal overflow", 
   });
   expect(errors).toEqual([]);
 });
+test("keeps the original 2D map and measurements ahead of added operations", async ({
+  page,
+}) => {
+  for (const route of ["/", "/analytics"]) {
+    await page.goto(route);
+    await expect(
+      page.getByRole("heading", { name: "Mission operations", exact: true }),
+    ).toBeAttached();
+    for (const label of [
+      "Total missions",
+      "Robots online",
+      "Completed",
+      "Success rate",
+    ]) {
+      await expect(
+        page.getByText(label, { exact: true }).first(),
+      ).toBeAttached();
+    }
+    const headings = await page.getByRole("heading").allTextContents();
+    const operations = headings.indexOf("Mission operations");
+    for (const title of ["Mission activity", "Mission performance"]) {
+      expect(headings.indexOf(title)).toBeGreaterThanOrEqual(0);
+      expect(headings.indexOf(title)).toBeLessThan(operations);
+    }
+    if (route === "/") {
+      await expect(
+        page.getByRole("img", { name: /Warehouse map. Atlas/ }),
+      ).toBeAttached();
+      expect(headings.indexOf("Live warehouse map")).toBeLessThan(operations);
+    }
+  }
+});
 test("dispatches to Station B and completes with the correct pose", async ({
   page,
 }) => {

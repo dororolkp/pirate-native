@@ -218,9 +218,6 @@ export function FleetScreen({ tab }: { tab: Tab }) {
             <RobotCommandCenter fleet={fleet} expanded={tab === "Robots"} />
           </GuideTarget>,
         )}
-      {(tab === "Overview" || tab === "Analytics") && (
-        <OperationsMonitor fleet={fleet} />
-      )}
       {tab === "Overview" && fleet.isLive && <GazeboDrivingLab />}
       {tab === "Overview" && !fleet.isLive && <SimulationHero live={false} />}
       {tab === "Logbook" && (
@@ -381,6 +378,9 @@ export function FleetScreen({ tab }: { tab: Tab }) {
           <MissionAnalytics missions={missions} now={fleet.now} />,
           <MissionPerformance missions={missions} />,
         )}
+      {(tab === "Overview" || tab === "Analytics") && (
+        <OperationsMonitor fleet={fleet} />
+      )}
       {(tab === "Overview" || tab === "Missions") && (
         <GuideTarget id="mission-history">
           <MissionHistory
